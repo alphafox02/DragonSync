@@ -108,6 +108,8 @@ def get_gps_data(debug=False):
             'latitude': getattr(report, 'lat', 'N/A'),
             'longitude': getattr(report, 'lon', 'N/A'),
             'altitude': getattr(report, 'alt', 'N/A'),
+            # height above the ellipsoid; 'altitude' is above sea level
+            'altitude_hae': getattr(report, 'altHAE', 'N/A'),
             'speed': getattr(report, 'speed', 'N/A'),
             'track': getattr(report, 'track', 'N/A'),
             'gps_fix': getattr(report, 'mode', 1) >= 2,
