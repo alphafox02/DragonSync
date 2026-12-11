@@ -12,7 +12,7 @@ All payloads are produced by `sinks/mqtt_sink.py`. When in doubt, the code is au
 
 Every topic DragonSync may publish. `<id>` is the drone ID (e.g. `drone-F6Q8D244C00CL2KF`). `<seen_by>` is the WarDragon kit ID. `<kit_id>` is the WarDragon kit identifier (e.g. `wardragon-G6PA14100J63`).
 
-> **Per-kit scoping (v2.0+):** System and service topics include a `<kit_id>` segment so multiple WarDragon kits can share a single MQTT broker without colliding on retained state. Drone, aircraft, and signal topics are unchanged — they're already correctly identified by drone ID or `seen_by`. Consumers should subscribe to the wildcard form (`wardragon/system/+/attrs`) to receive every kit, or to a specific kit (`wardragon/system/wardragon-G6PA14100J63/attrs`).
+> **Per-kit scoping (v2.0+, every build since January 2026):** System and service topics include a `<kit_id>` segment so multiple WarDragon kits can share a single MQTT broker without colliding on retained state. Drone, aircraft, and signal topics are unchanged — they're already correctly identified by drone ID or `seen_by`. Consumers should subscribe to the wildcard form (`wardragon/system/+/attrs`) to receive every kit, or to a specific kit (`wardragon/system/wardragon-G6PA14100J63/attrs`).
 
 | Topic | Retained | Purpose |
 |-------|----------|---------|
@@ -60,14 +60,14 @@ Published to **`wardragon/drones`** (aggregate, one message per drone update) an
 | Field | Type | Always present | Notes |
 |-------|------|-----------------|-------|
 | **Identity** ||||
-| `id` | string | yes | Drone identifier (e.g. `drone-F6Q8D244C00CL2KF`, `drone-AABBCCDDEEFF` for BLE MAC, `drone-alert` for unknown OcuSync) |
+| `id` | string | yes | Drone identifier (e.g. `drone-F6Q8D244C00CL2KF`, `drone-AABBCCDDEEFF` for BLE MAC). An encrypted DJI O4 drone without DragonScope is `drone-alert-<hash>`, see [Alerts](#alerts) |
 | `id_type` | string | yes (may be empty) | RID ID type (e.g. `Serial Number (ANSI/CTA-2063-A)`, `CAA Assigned Registration ID`) |
-| `description` | string | yes (may be empty) | Self-reported description. For DJI: `DJI O4 (Decrypted)`, `DJI Encrypted (O4)`, `DJI Mini 5 (O4)`, `DJI Mini 2 (O2)`, etc. For BLE/WiFi RID: operator-programmed self-ID text |
+| `description` | string | yes (may be empty) | Self-reported description. For DJI: `DJI O4 (Decrypted)`, `DJI Encrypted (O4) (alert)`, `DJI Mini 5 (O4)`, `DJI Mini 2 (O2)`, etc. For BLE/WiFi RID: operator-programmed self-ID text |
 | `mac` | string | yes (may be empty) | Transmitter MAC. Empty for OcuSync (RF-only) |
 | `caa_id` | string | yes (may be empty) | Civil Aviation Authority registration ID (CAA Assigned RID) |
 | `track_type` | string | yes | Always `"drone"` |
 | **Position** ||||
-| `lat` | float | yes | Latitude (degrees). `0.0` when no fix |
+| `lat` | float | yes | Latitude (degrees). `0.0` when no fix. On an alert this is the kit's position, not the drone's |
 | `lon` | float | yes | Longitude (degrees) |
 | `latitude` | float | yes | Mirror of `lat` for HA `device_tracker` |
 | `longitude` | float | yes | Mirror of `lon` for HA `device_tracker` |
@@ -117,17 +117,34 @@ Published to **`wardragon/drones`** (aggregate, one message per drone update) an
 | `rssi` | float | yes | Signal strength (dBm) |
 | `freq` | float \| null | no | Detection frequency (raw — Hz or MHz depending on source) |
 | `freq_mhz` | float \| null | no | Always MHz, normalised from `freq` |
-| `transport` | string | yes (may be empty) | Link layer (`WiFi-Beacon`, `WiFi-NAN`, `BT5-LR-Extended`, `ISM-FHSS`, etc.). Empty for OcuSync — receiver doesn't tag link layer |
+| `transport` | string | yes (may be empty) | Link layer (`WiFi-Beacon`, `WiFi-NAN`, `BT5-LR-Extended`, `OcuSync-O2`, `OcuSync-O3`, `OcuSync-O4`, `lora_css`, etc.) |
 | **Metadata** ||||
 | `index` | int | yes | RID page index (BT/WiFi only) |
 | `runtime` | int | yes | RID runtime counter (seconds) |
-| `seen_by` | string \| null | no | WarDragon kit ID (e.g. `wardragon-G6PA14100J63`) |
+| `seen_by` | string \| null | no | WarDragon kit ID (e.g. `wardragon-G6PA14100J63`), the same value as `<kit_id>` in the system topics. `wardragon-unknown` for the first seconds after a kit's very first boot, before its ID is known |
 
 ### Notes
 
 - `latitude`/`longitude` duplicate `lat`/`lon` for HA `device_tracker` map placement.
 - Fields marked **"yes (may be empty)"** are always in the JSON dict but may be `""`, `0`, or `0.0` when the source didn't provide a value. Fields marked **"no"** may be omitted or `null`.
 - Accuracy fields use the RID-spec category strings (e.g. `<1m`, `<3m`, `<10m`).
+
+### Alerts
+
+An alert means a drone is nearby but its position is unknown. A DJI O4 drone
+whose position cannot be decrypted (no DragonScope) is published as:
+
+- `id`: `drone-alert-<hash>`, where the hash comes from the drone's own
+  broadcast, so two kits hearing the same drone report the same ID. It is not
+  the serial number and can change between flights.
+- `description`: `DJI Encrypted (O4) (alert)`, or `DJI Encrypted (O4)` when
+  the kit has no GPS fix.
+- `lat`/`lon`: the kit's own position, so the alert can be shown on a map for
+  awareness. It is not the drone's location. `0.0` when the kit has no GPS fix.
+- `alt`, `pilot_*`, `home_*`, `speed` and `direction`: `0.0`.
+
+There is no distance or bearing field. `rssi` is the only hint of how close
+the drone is.
 
 ### Example payload
 
@@ -162,7 +179,7 @@ DJI O4 detection from dji-receiver:
   "operator_id": "",
   "freq": 5756.5,
   "freq_mhz": 5756.5,
-  "transport": "",
+  "transport": "OcuSync-O4",
   "seen_by": "wardragon-G6PA14100J63",
   "rid_lookup_attempted": false,
   "rid_lookup_success": false
@@ -199,7 +216,7 @@ is reserved for a link that has produced a position:
 |---------|----------------------|---------------------------|
 | FHSS link | `900FHSS-NETID-25` | `drone-900FHSS-NETID-25` |
 | mLRS | `MLRS-LINK-1A2B` | `drone-MLRS-LINK-1A2B` |
-| FPV | `FPV-5945MHz` | none — analog FPV has no RF identity |
+| FPV | the sensor's ID, e.g. `fpv-alert-5945.200MHz`; `FPV-5945MHz` when it sends none | none — analog FPV has no RF identity |
 
 DragonSig publishes the SiK and mLRS forms in `Basic ID`, so DragonSync reuses
 that string rather than rebuilding it and the two cannot drift apart.
@@ -227,10 +244,12 @@ FPV / RF signal detections published to **`wardragon/signals`**. Source: `_signa
 | `pal` | float \| null | PAL detection confidence |
 | `ntsc` | float \| null | NTSC detection confidence |
 | `rssi` | float \| null | Signal strength (dBm) |
-| `sensor_lat` | float \| null | Sensor latitude |
+| `snr_db` | float \| null | Signal-to-noise ratio, when the sensor measured it |
+| `noise_floor_db` | float \| null | Noise floor, when the sensor measured it |
+| `sensor_lat` | float \| null | Kit latitude. On `*_reasm` messages, the drone's decoded latitude |
 | `sensor_lon` | float \| null | Sensor longitude |
 | `sensor_alt` | float \| null | Sensor altitude |
-| `lat` | float | Detection latitude (sensor by default) |
+| `lat` | float | Display position: `sensor_lat`/`sensor_lon` moved by a fixed offset of up to `radius_m`. The offset is the same for every message from one signal. For awareness only, not the transmitter's location |
 | `lon` | float | Detection longitude |
 | `latitude` | float | Mirror of `lat` |
 | `longitude` | float | Mirror of `lon` |
@@ -275,7 +294,7 @@ ADS-B aircraft published to **`wardragon/aircraft`** (when `mqtt_aircraft_enable
 
 ## System (Kit) Payload
 
-WarDragon kit telemetry published to **`wardragon/system/attrs`**. Source: `publish_system`.
+WarDragon kit telemetry published to **`wardragon/system/<kit_id>/attrs`**. Source: `publish_system`.
 
 | Field | Type | Notes |
 |-------|------|-------|
