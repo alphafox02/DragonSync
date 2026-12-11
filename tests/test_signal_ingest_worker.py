@@ -161,6 +161,7 @@ def test_elevated_rf_drone_carries_an_advancing_observation_time():
         zmq_host="127.0.0.1", zmq_port=5597,
         cot_messenger=_StubMessenger(), signal_manager=_StubSignalManager(),
         drone_manager=dm, min_send_interval=0.0,
+        seen_by_provider=lambda: "wardragon-TEST1",
     )
     seen = []
     try:
@@ -184,3 +185,5 @@ def test_elevated_rf_drone_carries_an_advancing_observation_time():
     assert len(seen) == 2, "drone was not elevated / updated"
     assert seen[0] is not None and seen[1] is not None
     assert seen[1] > seen[0]
+    # multi-kit consumers attribute the drone by seen_by
+    assert list(dm.drone_dict.values())[0].seen_by == "wardragon-TEST1"

@@ -520,6 +520,7 @@ def start_signal_worker(
                                 # cannot tell a new MAVLink fix from the manager's
                                 # timer re-dispatch of the last one.
                                 observed_at=now,
+                                seen_by=seen_by,
                             )
                             drone_manager.update_or_add_drone(drone_id, drone)
                             logger.info("Tracked %s at %.5f, %.5f%s",
