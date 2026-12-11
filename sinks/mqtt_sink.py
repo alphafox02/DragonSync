@@ -30,6 +30,8 @@ except Exception:
 
 _log = logging.getLogger(__name__)
 
+MAX_CACHED_DRONES = 1000
+
 
 class MqttSink:
     """
@@ -446,10 +448,14 @@ class MqttSink:
         """
         Merge fields into cache and publish to aggregate/per-drone as configured.
         """
-        cur = self._state_cache.get(drone_id, {})
+        cur = self._state_cache.pop(drone_id, {})
         cur.update(patch)
         cur["id"] = drone_id
         self._state_cache[drone_id] = cur
+        if len(self._state_cache) > MAX_CACHED_DRONES:
+            oldest = next(iter(self._state_cache))
+            del self._state_cache[oldest]
+            self._seen_for_ha.discard(oldest)
 
         # Aggregate stream (single topic, all drones as independent messages)
         if self.aggregate_topic:
