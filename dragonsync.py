@@ -745,6 +745,7 @@ def zmq_to_cot(
         poller.register(status_socket, zmq.POLLIN)
 
     try:
+        no_gps_warned = False
         while True:
             try:
                 socks = dict(poller.poll(timeout=1000))
@@ -861,7 +862,12 @@ def zmq_to_cot(
                     uptime = get_float(system_stats.get('uptime', 0.0))
             
                     if lat == 0.0 and lon == 0.0:
-                        logger.warning("Latitude and longitude are missing or zero. Proceeding with [0.0, 0.0].")
+                        if not no_gps_warned:
+                            logger.warning("Latitude and longitude are missing or zero. Proceeding with [0.0, 0.0].")
+                        no_gps_warned = True
+                    elif no_gps_warned:
+                        logger.info("Kit GPS position received.")
+                        no_gps_warned = False
             
                     system_status = SystemStatus(
                         serial_number=serial_number,

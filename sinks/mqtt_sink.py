@@ -520,11 +520,20 @@ class MqttSink:
         except Exception as e:
             _log.warning("Aircraft publish failed: %s", e)
 
+    _publish_failing = False
+
     def _warn_if_publish_failed(self, info) -> None:
+        """Log when publishing starts failing and when it recovers, not every time."""
         try:
             rc = getattr(info, "rc", None)
-            if rc is not None and rc != getattr(mqtt, "MQTT_ERR_SUCCESS", 0):  # type: ignore
-                _log.warning("MQTT publish returned rc=%s", rc)
+            if rc is None:
+                return
+            failing = rc != getattr(mqtt, "MQTT_ERR_SUCCESS", 0)  # type: ignore
+            if failing and not self._publish_failing:
+                _log.warning("MQTT publish failing (rc=%s)", rc)
+            elif self._publish_failing and not failing:
+                _log.info("MQTT publish working again")
+            self._publish_failing = failing
         except Exception:
             pass
 

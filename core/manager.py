@@ -111,7 +111,7 @@ class DroneManager:
         self.drone_dict[drone_id] = drone_data
         if drone_data.mac:
             self.mac_to_id[drone_data.mac] = drone_id
-        logger.debug(f"Added unverified drone: {drone_id}")
+        logger.info(f"Added unverified drone: {drone_id}")
 
     def _promote_to_verified(self, drone_id: str):
         """Promote drone from unverified to verified tier after RID lookup success.

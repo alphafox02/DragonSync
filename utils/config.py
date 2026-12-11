@@ -103,6 +103,10 @@ def get_int(value: Optional[Any], default: Optional[int] = None) -> Optional[int
     except (ValueError, TypeError):
         return default
 
+# What upstream sources send when a field has no reading.
+_NO_READING = {"unknown", "n/a", "undefined"}
+
+
 def get_float(value: Optional[Any], default: float = 0.0) -> float:
     """
     Safely converts a value to float. If the value is a string containing units (e.g., "7.5 m"),
@@ -114,6 +118,8 @@ def get_float(value: Optional[Any], default: float = 0.0) -> float:
         # Split the string and take the first part as the numeric value
         parts = value.strip().split()
         if parts:
+            if parts[0].lower() in _NO_READING:
+                return default
             try:
                 numeric_value = float(parts[0])
                 logger.debug(f"Parsed float from string '{value}': {numeric_value}")
