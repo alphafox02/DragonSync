@@ -67,7 +67,7 @@ Published to **`wardragon/drones`** (aggregate, one message per drone update) an
 | `caa_id` | string | yes (may be empty) | Civil Aviation Authority registration ID (CAA Assigned RID) |
 | `track_type` | string | yes | Always `"drone"` |
 | **Position** ||||
-| `lat` | float | yes | Latitude (degrees). `0.0` when no fix. On an alert this is the kit's position, not the drone's |
+| `lat` | float | yes | Latitude (degrees). `0.0` when no fix. On an alert this is near the kit (5-15 m away), not the drone's position |
 | `lon` | float | yes | Longitude (degrees) |
 | `latitude` | float | yes | Mirror of `lat` for HA `device_tracker` |
 | `longitude` | float | yes | Mirror of `lon` for HA `device_tracker` |
@@ -139,8 +139,10 @@ whose position cannot be decrypted (no DragonScope) is published as:
   the serial number and can change between flights.
 - `description`: `DJI Encrypted (O4) (alert)`, or `DJI Encrypted (O4)` when
   the kit has no GPS fix.
-- `lat`/`lon`: the kit's own position, so the alert can be shown on a map for
-  awareness. It is not the drone's location. `0.0` when the kit has no GPS fix.
+- `lat`/`lon`: the kit's position moved 5 to 15 m, so the alert can be shown
+  on a map for awareness without covering the kit. The direction and distance
+  are fixed per alert ID, so an alert doesn't move around. It is not the
+  drone's location. `0.0` when the kit has no GPS fix.
 - `alt`, `pilot_*`, `home_*`, `speed` and `direction`: `0.0`.
 
 There is no distance or bearing field. `rssi` is the only hint of how close
