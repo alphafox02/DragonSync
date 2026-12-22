@@ -122,3 +122,12 @@ def test_parse_sik_alive_no_gps_alert_carries_has_mavlink_false():
     assert parsed["source"] == "sik_alive_no_gps"
     assert parsed["has_mavlink"] is False
     assert parsed["net_id"] == 25
+
+
+def test_parse_reads_the_alert_flag_strictly():
+    msg = _build_sik_alert_message("sik_confirm", has_mavlink=False)
+    assert signal_ingest._parse_fpv_alert(msg)["alert"] is False
+    msg[-1]["Signal Info"]["alert"] = True
+    assert signal_ingest._parse_fpv_alert(msg)["alert"] is True
+    msg[-1]["Signal Info"]["alert"] = "true"
+    assert signal_ingest._parse_fpv_alert(msg)["alert"] is False

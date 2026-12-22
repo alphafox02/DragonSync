@@ -187,3 +187,75 @@ def test_elevated_rf_drone_carries_an_advancing_observation_time():
     assert seen[1] > seen[0]
     # multi-kit consumers attribute the drone by seen_by
     assert list(dm.drone_dict.values())[0].seen_by == "wardragon-TEST1"
+
+
+def _flagged_alert(source="example_candidate", alert=True, center_hz=915000000):
+    """A presence-only alert from a source the allow-list does not name."""
+    return [{
+        "Basic ID": {"id_type": "Signal", "id": "example-915.000MHz",
+                     "description": "RF Candidate"},
+        "Location/Vector Message": {"latitude": 33.5257, "longitude": -82.2204,
+                                    "geodetic_altitude": 100.0},
+        "Self-ID Message": {"text": f"RF Candidate ({source})"},
+        "Frequency Message": {"frequency": center_hz},
+        "Signal Info": {"source": source, "signal_type": "example",
+                        "center_hz": center_hz, "bandwidth_hz": 9e6,
+                        "rssi": -60.0, "alert": alert},
+    }]
+
+
+def test_flagged_unlisted_source_reaches_the_sinks():
+    signals = _run_worker_with([_flagged_alert()], port=5591)
+    assert len(signals) == 1
+    s = signals[0]
+    assert s["source"] == "example_candidate"
+    assert s["signal_type"] == "example"
+    assert s["callsign"] == "example-915.000MHz"
+
+
+def test_unflagged_unlisted_source_is_dropped():
+    msg = _flagged_alert()
+    del msg[0]["Signal Info"]["alert"]
+    assert _run_worker_with([msg], port=5592) == []
+    assert _run_worker_with([_flagged_alert(alert=False)], port=5593) == []
+
+
+def test_non_boolean_flag_is_dropped():
+    assert _run_worker_with([_flagged_alert(alert="true")], port=5594) == []
+    assert _run_worker_with([_flagged_alert(alert=1)], port=5595) == []
+
+
+def test_flag_does_not_admit_ignored_or_empty_sources():
+    assert _run_worker_with([_flagged_alert(source="energy")], port=5596) == []
+    assert _run_worker_with([_flagged_alert(source="")], port=5590) == []
+
+
+def test_flagged_presence_alert_never_becomes_a_drone():
+    """No net_id/link_id and no MAVLink: it stays a signal, never a drone."""
+    from core import DroneManager
+
+    ctx = zmq.Context()
+    pub = ctx.socket(zmq.PUB)
+    pub.bind("tcp://127.0.0.1:5589")
+    dm = DroneManager(max_drones=5, rate_limit=0.0, inactivity_timeout=60.0,
+                      cot_messenger=None, extra_sinks=[])
+    manager = _StubSignalManager()
+    thread, stop = signal_ingest.start_signal_worker(
+        zmq_host="127.0.0.1", zmq_port=5589,
+        cot_messenger=_StubMessenger(), signal_manager=manager,
+        drone_manager=dm, min_send_interval=0.0,
+    )
+    try:
+        time.sleep(0.4)
+        pub.send_string(json.dumps(_flagged_alert()))
+        deadline = time.time() + 3.0
+        while time.time() < deadline and not manager.signals:
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        thread.join(timeout=3.0)
+        pub.close(0)
+        ctx.term()
+
+    assert len(manager.signals) == 1
+    assert len(dm.drone_dict) == 0

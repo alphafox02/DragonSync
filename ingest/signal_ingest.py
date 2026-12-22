@@ -43,6 +43,10 @@ _ACCEPTED_SIGNAL_SOURCES = frozenset({
     "w_confirm",
 })
 
+# A source not listed above is still accepted when the producer marks the
+# message with "alert": true in Signal Info, so new producer tiers need no
+# change here. Listed sources need no flag.
+
 # Firehose-rate; drop silently to keep the unknown-source log useful.
 _IGNORED_SIGNAL_SOURCES = frozenset({"energy"})
 
@@ -152,6 +156,8 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
             # present; two contacts can share an identifier.
             data["chip_family"] = sig.get("chip_family")
             data["crc_repaired"] = sig.get("crc_repaired")
+            # Strictly the JSON boolean, so a malformed value never promotes.
+            data["alert"] = sig.get("alert") is True
             # Signal-to-noise and the floor it was measured against. The
             # sensor omits them when it has no measurement, so absent and
             # zero stay distinguishable - zero is a real SNR.
@@ -355,7 +361,10 @@ def start_signal_worker(
                     if not alert:
                         continue
                     source_val = alert.get("source") or ""
-                    if confirm_only and source_val not in _ACCEPTED_SIGNAL_SOURCES:
+                    flagged = (alert.get("alert") is True and source_val != ""
+                               and source_val not in _IGNORED_SIGNAL_SOURCES)
+                    if (confirm_only and source_val not in _ACCEPTED_SIGNAL_SOURCES
+                            and not flagged):
                         if source_val and source_val not in _IGNORED_SIGNAL_SOURCES:
                             logger.debug(
                                 "signal_ingest: dropped unknown source=%r", source_val)
