@@ -24,6 +24,7 @@ FPV signals, system status).
 from lxml import etree
 from typing import Optional, Dict, Any
 import datetime
+import time
 
 
 def utc_now_iso() -> str:
@@ -76,6 +77,37 @@ def build_remarks(parts: list, seen_by: Optional[str] = None) -> str:
     return remarks
 
 
+# Drone CoT circular error. A link-derived drone (rf_link) is re-sent at its
+# last fix while the link is heard without a new one, so its circle grows at
+# the reported speed, never less than the floor, since it may have moved.
+_DRONE_CE_M = 35.0
+_HELD_SPEED_FLOOR_MPS = 10.0
+_HELD_CE_MAX_M = 5000.0
+
+
+def _held_position_age(drone) -> Optional[float]:
+    """Seconds since an rf_link drone's last fix, or None for other drones."""
+    if getattr(drone, 'rf_link', False) is not True:
+        return None
+    observed_at = getattr(drone, 'observed_at', None)
+    if not isinstance(observed_at, (int, float)):
+        return None
+    return max(0.0, time.time() - float(observed_at))
+
+
+def _drone_ce(drone, age: Optional[float]) -> float:
+    if age is None:
+        return _DRONE_CE_M
+    try:
+        speed = abs(float(getattr(drone, 'speed', 0.0) or 0.0))
+    except (TypeError, ValueError):
+        speed = 0.0
+    if speed != speed:  # NaN
+        speed = 0.0
+    grown = _DRONE_CE_M + age * max(speed, _HELD_SPEED_FLOOR_MPS)
+    return min(grown, _HELD_CE_MAX_M)
+
+
 def build_drone_cot(drone, stale_offset: float) -> bytes:
     """Build CoT XML for a drone track.
 
@@ -91,6 +123,7 @@ def build_drone_cot(drone, stale_offset: float) -> bytes:
 
     now = datetime.datetime.utcnow()
     stale = now + datetime.timedelta(seconds=stale_offset)
+    position_age = _held_position_age(drone)
 
     # Pick CoT type by UA index (use drone.cot_type if available)
     cot_type = getattr(drone, 'cot_type', 'a-u-A-M-H-R')
@@ -112,7 +145,7 @@ def build_drone_cot(drone, stale_offset: float) -> bytes:
         lat=str(drone.lat),
         lon=str(drone.lon),
         hae=str(drone.alt),
-        ce='35.0',
+        ce=str(round(_drone_ce(drone, position_age), 1)),
         le='999999'
     )
 
@@ -189,6 +222,9 @@ def build_drone_cot(drone, stale_offset: float) -> bytes:
         remarks += f"; ObservedAt: {obs_dt.isoformat()}Z"
     if getattr(drone, 'rid_timestamp', None):
         remarks += f"; RID_TS: {drone.rid_timestamp}"
+    # Last, so existing remark parsers see an unchanged prefix.
+    if position_age is not None:
+        remarks += f"; PositionAge: {int(position_age)}s"
 
     etree.SubElement(detail, 'remarks').text = xml.sax.saxutils.escape(remarks)
     etree.SubElement(detail, 'color', argb='-256')

@@ -140,6 +140,8 @@ api_port = 8088
 | `fpv_stale` | `60` | Seconds before signal alert expires |
 | `fpv_radius_m` | `15` | Offset radius for alert dot from kit |
 | `fpv_rate_limit` | `2.0` | Min seconds between CoT for same signal |
+
+A link that carries an identifier (Net ID or link ID) and has reported a position is shown in CoT as a drone only; its signal marker at the kit is not sent while that drone is tracked and returns if the drone times out while the link is still heard. The `/signals` API and MQTT signal records are unaffected. Such a drone keeps its last position while the link is heard without a new fix; its CoT circle (`ce`) then grows with the fix age at the reported speed (at least 10 m/s, capped at 5 km), and its remarks end with `PositionAge: <s>s`.
 | `fpv_max_signals` | `200` | Max concurrent signal alerts |
 | `fpv_confirm_only` | `true` | Only ingest `confirm` alerts (not `energy`) |
 

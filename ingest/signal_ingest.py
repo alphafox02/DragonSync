@@ -193,6 +193,14 @@ def _rf_drone_id(alert: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _is_tracked(check: Any, drone_id: str) -> bool:
+    """True only on a definite yes; any failure keeps the signal marker."""
+    try:
+        return callable(check) and check(drone_id) is True
+    except Exception:
+        return False
+
+
 def _signal_callsign(alert: Dict[str, Any], signal_type: Optional[str]) -> str:
     """Operator-facing label for a contact.
 
@@ -451,21 +459,6 @@ def start_signal_worker(
                         except Exception:
                             pass
 
-                    try:
-                        cot = _build_cot(
-                            signal,
-                            float(offset_lat),
-                            float(offset_lon),
-                            float(sensor_alt or 0.0),
-                            stale_s,
-                            radius_m,
-                            seen_by,
-                        )
-                        logger.debug("FPV signal CoT XML: %s", cot.decode("utf-8", errors="ignore"))
-                        cot_messenger.send_cot(cot)
-                    except Exception as e:
-                        logger.debug("FPV signal CoT send failed: %s", e)
-
                     # If this signal carries a stable link identifier, promote
                     # it to a tracked drone. Use the drone's position when it
                     # reports GPS, otherwise the receiver's position.
@@ -473,6 +466,7 @@ def start_signal_worker(
                     link_id = alert.get("link_id")
                     has_mav = alert.get("has_mavlink") is True
                     rf_drone_id = _rf_drone_id(alert)
+                    tracked = False
                     if drone_manager is not None and rf_drone_id is not None and not has_mav:
                         # Presence-only signal (no decoded GPS) for a link that
                         # a prior position update already elevated.
@@ -480,7 +474,7 @@ def start_signal_worker(
                         # inside inactivity_timeout while RF is present,
                         # but do not overwrite the last known drone-GPS
                         # position with the receiver's position.
-                        drone_manager.touch(rf_drone_id)
+                        tracked = _is_tracked(drone_manager.touch, rf_drone_id)
                     if drone_manager is not None and rf_drone_id is not None and has_mav:
                         try:
                             from core.drone import Drone
@@ -531,12 +525,34 @@ def start_signal_worker(
                                 observed_at=now,
                                 seen_by=seen_by,
                             )
+                            # Its CoT reports how old the held position is.
+                            drone.rf_link = True
                             drone_manager.update_or_add_drone(drone_id, drone)
                             logger.info("Tracked %s at %.5f, %.5f%s",
                                        drone_id, drone_lat, drone_lon,
                                        " (MAVLink)" if has_mav else " (RF only)")
                         except Exception as e:
                             logger.debug("Drone dict update skipped: %s", e)
+                        tracked = _is_tracked(getattr(drone_manager, "has_drone", None), rf_drone_id)
+
+                    # A link shown as a drone gets no second map marker at the
+                    # kit; the marker returns if the drone times out while the
+                    # link is still heard. API and MQTT records are unchanged.
+                    if not tracked:
+                        try:
+                            cot = _build_cot(
+                                signal,
+                                float(offset_lat),
+                                float(offset_lon),
+                                float(sensor_alt or 0.0),
+                                stale_s,
+                                radius_m,
+                                seen_by,
+                            )
+                            logger.debug("FPV signal CoT XML: %s", cot.decode("utf-8", errors="ignore"))
+                            cot_messenger.send_cot(cot)
+                        except Exception as e:
+                            logger.debug("FPV signal CoT send failed: %s", e)
 
                 except Exception as e:
                     logger.warning("FPV signal ingest error; skipping message: %s", e)

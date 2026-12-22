@@ -224,6 +224,11 @@ class DroneManager:
                 else:
                     self._add_unverified_drone(drone_id, drone_data)
 
+    def has_drone(self, drone_id: str) -> bool:
+        """True if drone_id is currently tracked. Thread-safe."""
+        with self._lock:
+            return drone_id in self.drone_dict
+
     def touch(self, drone_id: str) -> bool:
         """Refresh last_update_time for an existing drone without moving position.
 
