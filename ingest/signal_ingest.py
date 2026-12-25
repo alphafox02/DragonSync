@@ -19,6 +19,7 @@ import datetime
 import hashlib
 import logging
 import math
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -86,6 +87,17 @@ def _parse_number_with_unit(value: Any) -> Optional[float]:
     return None
 
 
+def _receiver_fix(lat, lon, alt):
+    """An RF marker needs a real anchor, not a missing-fix placeholder."""
+    try:
+        lat, lon, alt = float(lat), float(lon), float(alt or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (-90 < lat < 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+        return None
+    return lat, lon, alt if math.isfinite(alt) else 0.0
+
+
 def _stable_offset(seed: str, radius_m: float) -> Tuple[float, float]:
     if radius_m <= 0:
         return 0.0, 0.0
@@ -113,6 +125,7 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
         "signal_type": "fpv",
         "source": "unknown",
     }
+    have_signal_info = False
 
     for item in message:
         if not isinstance(item, dict):
@@ -139,6 +152,12 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
             data["frequency_hz"] = freq.get("frequency")
         if "Signal Info" in item:
             sig = item["Signal Info"]
+            if not isinstance(sig, dict):
+                return None
+            if have_signal_info and ("contact_id" in sig or "contact_id" in data):
+                # Never compose a contact identity from separate observations.
+                return None
+            have_signal_info = True
             data["source"] = sig.get("source", data.get("source"))
             data["center_hz"] = sig.get("center_hz")
             data["bandwidth_hz"] = sig.get("bandwidth_hz")
@@ -158,6 +177,22 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
             data["crc_repaired"] = sig.get("crc_repaired")
             # Strictly the JSON boolean, so a malformed value never promotes.
             data["alert"] = sig.get("alert") is True
+            if "contact_id" in sig:
+                # Opaque producer address, never a drone key. Require an
+                # explicit alert and an unambiguous, bounded UID namespace.
+                contact = sig["contact_id"]
+                family = sig.get("signal_type")
+                source = sig.get("source")
+                if (not data["alert"] or not isinstance(source, str) or not source.strip()
+                        or source in _IGNORED_SIGNAL_SOURCES
+                        or not isinstance(family, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", family)
+                        or not isinstance(contact, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", contact)
+                        or data["net_id"] is not None or data["link_id"] is not None
+                        or data["has_mavlink"]):
+                    return None
+                data["contact_id"] = contact
+                if data["bandwidth_hz"] == 0:
+                    data["bandwidth_hz"] = None
             # Signal-to-noise and the floor it was measured against. The
             # sensor omits them when it has no measurement, so absent and
             # zero stay distinguishable - zero is a real SNR.
@@ -171,6 +206,12 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
         return None
 
     return data
+
+
+def _is_elrs_link(alert: Dict[str, Any]) -> bool:
+    # Both protocols publish lora_css. The numeric addresses are unrelated;
+    # neither the hopping frequency nor the display label identifies a family.
+    return alert.get("signal_type") == "lora_css" and alert.get("source") == "elrs_confirm"
 
 
 def _rf_drone_id(alert: Dict[str, Any]) -> Optional[str]:
@@ -187,6 +228,8 @@ def _rf_drone_id(alert: Dict[str, Any]) -> Optional[str]:
         try:
             if (alert.get("signal_type") or "") == "fpv":
                 return f"drone-FPV-LINK-{int(link_id):04X}"
+            if _is_elrs_link(alert):
+                return f"drone-ELRS-LINK-{int(link_id):04X}"
             return f"drone-MLRS-LINK-{int(link_id):04X}"
         except (TypeError, ValueError):
             return None
@@ -211,6 +254,9 @@ def _signal_callsign(alert: Dict[str, Any], signal_type: Optional[str]) -> str:
     alert_id = alert.get("alert_id")
     if alert_id:
         return str(alert_id)
+
+    if alert.get("contact_id"):
+        return alert["contact_id"]
 
     link_id = alert.get("link_id")
     if signal_type == "fpv" and link_id is not None:
@@ -242,6 +288,8 @@ def _compute_signal_uid(alert: Dict[str, Any]) -> str:
     a fresh marker on every hop.
     """
     signal_type = alert.get("signal_type") or "fpv"
+    if alert.get("contact_id"):
+        return f"signal-contact-{signal_type}-{alert['contact_id']}"
     net_id = alert.get("net_id")
     if signal_type == "gfsk_fhss" and net_id is not None:
         return f"gfsk_fhss-netid-{net_id}"
@@ -251,6 +299,8 @@ def _compute_signal_uid(alert: Dict[str, Any]) -> str:
         try:
             if signal_type == "fpv":
                 return f"fpv-link-{int(link_id):04X}"
+            if _is_elrs_link(alert):
+                return f"elrs-link-{int(link_id):04X}"
             return f"lora_css-link-{int(link_id):04X}"
         except (TypeError, ValueError):
             pass
@@ -387,12 +437,18 @@ def start_signal_worker(
                     if now - last < min_send_interval:
                         if source_val not in _UNTHROTTLED_SIGNAL_SOURCES:
                             continue
-                    last_sent[uid] = now
-
                     sensor_lat = alert.get("sensor_lat")
                     sensor_lon = alert.get("sensor_lon")
                     sensor_alt = alert.get("sensor_alt", 0.0)
-                    if sensor_lat is None or sensor_lon is None:
+                    if "contact_id" in alert:
+                        fix = _receiver_fix(sensor_lat, sensor_lon, sensor_alt)
+                        if fix is None:
+                            fallback = _get_system_location()
+                            fix = _receiver_fix(*fallback) if fallback else None
+                        if fix is None:
+                            continue
+                        sensor_lat, sensor_lon, sensor_alt = fix
+                    elif sensor_lat is None or sensor_lon is None:
                         system_loc = _get_system_location()
                         if system_loc:
                             sensor_lat, sensor_lon, sensor_alt = system_loc
@@ -405,6 +461,8 @@ def start_signal_worker(
                     except (TypeError, ValueError):
                         continue
 
+                    # An unplaceable observation must not throttle the first fix.
+                    last_sent[uid] = now
                     offset_lat, offset_lon = _offset_latlon(
                         base_lat,
                         base_lon,
@@ -447,6 +505,9 @@ def start_signal_worker(
                         "radius_m": float(radius_m),
                         "seen_by": seen_by,
                     }
+
+                    if "contact_id" in alert:
+                        signal["contact_id"] = alert["contact_id"]
 
                     if signal_manager is not None:
                         try:

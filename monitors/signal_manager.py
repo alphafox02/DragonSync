@@ -17,7 +17,7 @@ limitations under the License.
 
 import threading
 import time
-from collections import deque
+from collections import OrderedDict
 from typing import Dict, List, Optional
 
 
@@ -26,10 +26,12 @@ class SignalManager:
 
     def __init__(self, ttl_s: float = 60.0, max_signals: int = 200):
         self.ttl_s = float(ttl_s)
+        if max_signals < 0:
+            raise ValueError("max_signals must be nonnegative")
         self.max_signals = max_signals
         self._lock = threading.Lock()
-        self._signals: Dict[str, dict] = {}
-        self._order: deque[str] = deque(maxlen=max_signals)
+        # Keep order and records together so hitting capacity evicts exactly once.
+        self._signals = OrderedDict()
 
     def add_signal(self, signal: Dict) -> None:
         now = time.time()
@@ -42,12 +44,7 @@ class SignalManager:
 
         with self._lock:
             self._signals[uid] = signal
-            if uid in self._order:
-                try:
-                    self._order.remove(uid)
-                except ValueError:
-                    pass
-            self._order.append(uid)
+            self._signals.move_to_end(uid)
             self._prune_locked(now)
 
     def _prune_locked(self, now: Optional[float] = None) -> None:
@@ -56,19 +53,11 @@ class SignalManager:
         expired = [uid for uid, sig in self._signals.items() if sig.get("expires_at", 0) <= now]
         for uid in expired:
             self._signals.pop(uid, None)
-            try:
-                self._order.remove(uid)
-            except ValueError:
-                pass
         while len(self._signals) > self.max_signals:
-            try:
-                uid = self._order.popleft()
-            except IndexError:
-                break
-            self._signals.pop(uid, None)
+            self._signals.popitem(last=False)
 
     def export_signals(self) -> List[Dict]:
         now = time.time()
         with self._lock:
             self._prune_locked(now)
-            return [dict(self._signals[uid]) for uid in list(self._order)]
+            return [dict(signal) for signal in self._signals.values()]

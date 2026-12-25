@@ -666,6 +666,8 @@ class MqttSink:
             "seen_by": sig.get("seen_by"),
             "observed_at": sig.get("observed_at", None),
         }
+        if sig.get("contact_id"):
+            state["contact_id"] = sig["contact_id"]
         return state
 
     def _aircraft_to_state(self, aircraft: Dict[str, Any]) -> Dict[str, Any]:

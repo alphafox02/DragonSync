@@ -218,15 +218,40 @@ is reserved for a link that has produced a position:
 |---------|----------------------|---------------------------|
 | FHSS link | `900FHSS-NETID-25` | `drone-900FHSS-NETID-25` |
 | mLRS | `MLRS-LINK-1A2B` | `drone-MLRS-LINK-1A2B` |
+| ELRS | `ELRS-LINK-1A2B` | `drone-ELRS-LINK-1A2B` |
 | FPV | the sensor's ID, e.g. `fpv-alert-5945.200MHz`; `FPV-5945MHz` when it sends none | none — analog FPV has no RF identity |
 
-DragonSig publishes the SiK and mLRS forms in `Basic ID`, so DragonSync reuses
+DragonSig publishes the SiK, mLRS and ELRS forms in `Basic ID`, so DragonSync reuses
 that string rather than rebuilding it and the two cannot drift apart.
 
+Both mLRS and ELRS publish `lora_css`. The mLRS signal UID stays
+`lora_css-link-1A2B`; `elrs_confirm` now uses `elrs-link-1A2B` instead of
+sharing mLRS's UID, throttle and track. Consumers that filter by UID
+prefix must accept both. Let old shared markers expire; do not redirect
+them to ELRS, as they may represent an mLRS contact. Equal identifiers
+within one protocol still cannot distinguish two transmitters.
 `chip_family` is an optional sub-type supplied by the sensor, passed through
 when present. It can separate two contacts that share an identifier.
 
 Pinned by `tests/test_signal_ingest_callsign.py`.
+
+### Optional producer contact
+
+An RF-only producer can supply an opaque `contact_id` in its single
+`Signal Info` block. For example, a sensor might send
+`{"source":"example_candidate","alert":true,"signal_type":"example","contact_id":"001A","center_hz":123000000}`.
+Use Basic ID for the operator-facing callsign. If absent, the contact ID
+is the callsign. The signal UID is `signal-contact-example-001A`,
+independent of frequency. Distinct IDs have separate throttles. The ID
+is case-sensitive; leading zeros matter. It is not a device serial.
+
+An explicit boolean `alert: true`, nonempty non-ignored source, and
+`signal_type` (ASCII letter followed by up to 31 ASCII letters, digits or
+underscores) are required. The ID is 1-64 ASCII letters, digits,
+underscores or hyphens, starting with a letter or digit. Do not combine
+it with a Net ID, link ID or MAVLink fix. Invalid contact envelopes are
+discarded. Omit the key entirely for an unaddressed signal. The receiver
+still needs a location; an offset signal marker is not an aircraft position.
 
 ---
 
@@ -237,6 +262,7 @@ FPV / RF signal detections published to **`wardragon/signals`**. Source: `_signa
 | Field | Type | Notes |
 |-------|------|-------|
 | `uid` | string | Stable detection UID |
+| `contact_id` | string | Optional producer contact, also in the signals API and CoT remarks |
 | `signal_type` | string | e.g. `fpv`, `analog-video`, `digital-fhss` |
 | `source` | string \| null | Source identifier (e.g. SDR name) |
 | `callsign` | string \| null | Display name — see **Signal naming** below |

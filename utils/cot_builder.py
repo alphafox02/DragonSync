@@ -535,6 +535,9 @@ def build_signal_cot(alert: Dict[str, Any], lat: float, lon: float, alt: float,
 
     # Build remarks with all signal metadata
     remarks_parts = [f"signal={signal_type}"]
+    if alert.get("contact_id"):
+        remarks_parts.append(f"contact_id={alert['contact_id']}")
+        remarks_parts.append("RF only; marker offset from receiver, not aircraft position")
     # Identify the contact before describing it: source says how it was
     # confirmed, which is useless on its own when every contact of a kind
     # shares it. net_id/link_id are what make this link unique, and
