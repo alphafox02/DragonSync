@@ -154,7 +154,7 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
             sig = item["Signal Info"]
             if not isinstance(sig, dict):
                 return None
-            if have_signal_info and ("contact_id" in sig or "contact_id" in data):
+            if have_signal_info and any(k in sig or k in data for k in ("contact_id", "reported_position")):
                 # Never compose a contact identity from separate observations.
                 return None
             have_signal_info = True
@@ -177,6 +177,13 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
             data["crc_repaired"] = sig.get("crc_repaired")
             # Strictly the JSON boolean, so a malformed value never promotes.
             data["alert"] = sig.get("alert") is True
+            if "reported_position" in sig:
+                # Never combine two position authorities or an opaque contact
+                # with a link address. Legacy observations take the usual path.
+                if ("contact_id" in sig or not data["alert"] or
+                        data["has_mavlink"] is not False or sig.get("crc_repaired", False) is not False):
+                    return None
+                data["reported_position"] = sig["reported_position"]
             if "contact_id" in sig:
                 # Opaque producer address, never a drone key. Require an
                 # explicit alert and an unambiguous, bounded UID namespace.
@@ -234,6 +241,61 @@ def _rf_drone_id(alert: Dict[str, Any]) -> Optional[str]:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def _reported_drone(alert, now, seen_by):
+    """Accept explicit target fixes from trusted publishers, never the sensor fix.
+
+    Units: UTC epoch milliseconds, decimal degrees, metres and m/s.
+    Verification belongs to the publisher; the age limit bounds delivery lag.
+    """
+    from core.drone import Drone
+
+    source = alert.get("source")
+    if (not isinstance(source, str) or source not in _ACCEPTED_SIGNAL_SOURCES
+            or not source.endswith("_confirm")):
+        return None
+    link = alert.get("link_id")
+    if type(link) is not int or not 0 <= link <= 65535 or alert.get("net_id") is not None:
+        return None
+    # The source, advertised identity and existing routing must all agree.
+    family = source[:-len("_confirm")]
+    name = f"{family.upper()}-LINK-{link:04X}"
+    drone_id = _rf_drone_id(alert)
+    if alert.get("alert_id") != name or drone_id != "drone-" + name:
+        return None
+    if _compute_signal_uid(alert) not in (f"{family}-link-{link:04X}",
+                                         f"{alert['signal_type']}-link-{link:04X}"):
+        return None
+
+    fix = alert["reported_position"]
+    if not isinstance(fix, dict) or fix.get("verified") is not True:
+        return None
+    stamp = fix.get("observed_at_ms")
+    if type(stamp) is not int or not 0 <= int(now * 1000) - stamp <= 5000:
+        return None
+    lat, lon = fix.get("latitude"), fix.get("longitude")
+    alt, speed, course = fix.get("altitude_m"), fix.get("speed_mps"), fix.get("course_deg")
+    freq, rssi = alert.get("center_hz"), alert.get("rssi")
+    values = (lat, lon, alt, speed, course, freq) + (() if rssi is None else (rssi,))
+    try:
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in values):
+            return None
+    except OverflowError:  # unbounded JSON integer outside floating-point range
+        return None
+    if (not -90 <= lat <= 90 or not -180 <= lon <= 180 or (lat == 0 and lon == 0)
+            or not 0 <= course < 360 or speed < 0 or freq <= 0):
+        return None
+
+    drone = Drone(
+        id=drone_id, lat=lat, lon=lon, alt=alt, speed=speed, direction=course,
+        vspeed=0.0, height=0.0, pilot_lat=0.0, pilot_lon=0.0, mac="",
+        description=alert["alert_id"] + " (reported position)",
+        rssi=int(rssi) if rssi is not None else None, transport=alert["signal_type"],
+        freq=freq / 1e6, observed_at=stamp / 1000.0, seen_by=seen_by,
+    )
+    drone.rf_link = True
+    return drone
 
 
 def _is_tracked(check: Any, drone_id: str) -> bool:
@@ -433,6 +495,16 @@ def start_signal_worker(
                     source = alert.get("source") or "unknown"
                     alert_id = alert.get("alert_id")
                     now = time.time()
+                    # A position can arrive inside the marker cooldown or
+                    # without any receiver fix. Keep both paths independent.
+                    reported = "reported_position" in alert
+                    if reported:
+                        seen_by = seen_by_provider() if callable(seen_by_provider) else None
+                        drone = _reported_drone(alert, now, seen_by)
+                        if drone is None:
+                            continue
+                        if drone_manager is not None and not drone_manager.update_if_newer(drone):
+                            continue
                     last = last_sent.get(uid, 0.0)
                     if now - last < min_send_interval:
                         if source_val not in _UNTHROTTLED_SIGNAL_SOURCES:
@@ -440,7 +512,7 @@ def start_signal_worker(
                     sensor_lat = alert.get("sensor_lat")
                     sensor_lon = alert.get("sensor_lon")
                     sensor_alt = alert.get("sensor_alt", 0.0)
-                    if "contact_id" in alert:
+                    if "contact_id" in alert or reported:
                         fix = _receiver_fix(sensor_lat, sensor_lon, sensor_alt)
                         if fix is None:
                             fallback = _get_system_location()
@@ -470,7 +542,8 @@ def start_signal_worker(
                         uid,
                     )
 
-                    seen_by = seen_by_provider() if callable(seen_by_provider) else None
+                    if not reported:
+                        seen_by = seen_by_provider() if callable(seen_by_provider) else None
                     callsign = _signal_callsign(alert, signal_type)
 
                     signal = {
@@ -520,9 +593,8 @@ def start_signal_worker(
                         except Exception:
                             pass
 
-                    # If this signal carries a stable link identifier, promote
-                    # it to a tracked drone. Use the drone's position when it
-                    # reports GPS, otherwise the receiver's position.
+                    # RF presence only refreshes a prior track. Never promote
+                    # a signal using the receiver's position.
                     net_id = alert.get("net_id")
                     link_id = alert.get("link_id")
                     has_mav = alert.get("has_mavlink") is True

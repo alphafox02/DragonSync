@@ -224,6 +224,21 @@ class DroneManager:
                 else:
                     self._add_unverified_drone(drone_id, drone_data)
 
+    def update_if_newer(self, drone: Drone) -> bool:
+        """Apply a timestamped report without letting replays refresh a track."""
+        with self._lock:
+            previous = self.drone_dict.get(drone.id)
+            if drone.observed_at is None:
+                return False
+            if previous is not None and previous.observed_at is not None:
+                if drone.observed_at <= previous.observed_at:
+                    return False
+            self.update_or_add_drone(drone.id, drone)
+            if previous is not None:
+                previous.direction = drone.direction
+                previous.seen_by = drone.seen_by
+            return True
+
     def has_drone(self, drone_id: str) -> bool:
         """True if drone_id is currently tracked. Thread-safe."""
         with self._lock:

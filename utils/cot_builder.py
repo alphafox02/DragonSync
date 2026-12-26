@@ -170,8 +170,9 @@ def build_drone_cot(drone, stale_offset: float) -> bytes:
     else:
         operator_display = "N/A"
 
+    rssi = f"{drone.rssi}dBm" if drone.rssi is not None else "N/A"
     remarks = (
-        f"MAC: {drone.mac}, RSSI: {drone.rssi}dBm; "
+        f"MAC: {drone.mac}, RSSI: {rssi}; "
         f"ID Type: {drone.id_type}; UA Type: {getattr(drone, 'ua_type_name', 'Unknown')} "
         f"({getattr(drone, 'ua_type', 0)}); "
         f"Operator ID: {operator_display}; "
