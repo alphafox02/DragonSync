@@ -150,7 +150,7 @@ def build_drone_cot(drone, stale_offset: float) -> bytes:
     )
 
     detail = etree.SubElement(event, 'detail')
-    etree.SubElement(detail, 'contact', callsign=drone.id)
+    etree.SubElement(detail, 'contact', callsign=getattr(drone, 'callsign', None) or drone.id)
     etree.SubElement(detail, 'precisionlocation', geopointsrc='gps', altsrc='gps')
 
     # Track element

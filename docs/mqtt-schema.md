@@ -228,12 +228,24 @@ Both mLRS and ELRS publish `lora_css`. The mLRS signal UID stays
 `lora_css-link-1A2B`; `elrs_confirm` now uses `elrs-link-1A2B` instead of
 sharing mLRS's UID, throttle and track. Consumers that filter by UID
 prefix must accept both. Let old shared markers expire; do not redirect
-them to ELRS, as they may represent an mLRS contact. Equal identifiers
-within one protocol still cannot distinguish two transmitters.
-`chip_family` is an optional sub-type supplied by the sensor, passed through
-when present. It can separate two contacts that share an identifier.
+them to ELRS, as they may represent an mLRS contact.
 
-Pinned by `tests/test_signal_ingest_callsign.py`.
+When the sensor can distinguish two contacts using the same link number,
+it can supply a stable `link_instance` (1–16 uppercase letters or digits).
+Include the full callsign in `Basic ID.id` on every message with an instance.
+Use 1–64 ASCII letters, digits, underscores or hyphens, starting with a
+letter or digit. Existing address labels must still match the link and instance.
+For example, a sensor can call two contacts `Scout-7` and `Scout-8` and
+assign instances `A` and `B`. The instance separates their signal UIDs
+and drone IDs. The callsign is for display and never routes an update.
+For a fix, repeat the identity, include `reported_position` and leave
+the legacy MAVLink position flag false. The drone's optional `callsign`
+is also available in MQTT, the API, CoT and the Lattice alias.
+A missing instance keeps the original unsuffixed identity. DragonSync
+passes through the optional `chip_family` field. Neither chip family
+nor frequency determines which contact to refresh.
+
+Pinned by `tests/test_signal_ingest_callsign.py` and `tests/test_reported_position.py`.
 
 ### Optional producer contact
 

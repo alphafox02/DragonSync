@@ -117,6 +117,27 @@ def _offset_latlon(lat: float, lon: float, radius_m: float, seed: str) -> Tuple[
     return lat + (d_north / meters_per_deg_lat), lon + (d_east / meters_per_deg_lon)
 
 
+# Address ranges are specific to the publisher and signal family. A new
+# alert source does not automatically gain permission to report positions.
+_LINK_LIMITS = {
+    ("mlrs_confirm", "lora_css"): 0xFFFF,
+    ("elrs_confirm", "lora_css"): 0xFFFF,
+    ("w_confirm", "fpv"): 0xFFFFFF,
+}
+
+
+def _valid_link(data: Dict[str, Any]) -> bool:
+    source, family = data.get("source"), data.get("signal_type")
+    if not isinstance(source, str) or not isinstance(family, str):
+        return False
+    if source not in _ACCEPTED_SIGNAL_SOURCES:
+        return False
+    limit = _LINK_LIMITS.get((source, family))
+    link = data.get("link_id")
+    return (limit is not None and type(link) is int and 0 <= link <= limit
+            and data.get("net_id") is None)
+
+
 def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(message, list):
         return None
@@ -126,12 +147,16 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
         "source": "unknown",
     }
     have_signal_info = False
+    basic_ids = 0
 
     for item in message:
         if not isinstance(item, dict):
             continue
         if "Basic ID" in item:
+            basic_ids += 1
             basic = item["Basic ID"]
+            if not isinstance(basic, dict):
+                return None
             data["alert_id"] = basic.get("id")
             data["description"] = basic.get("description")
         if "Location/Vector Message" in item:
@@ -154,7 +179,8 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
             sig = item["Signal Info"]
             if not isinstance(sig, dict):
                 return None
-            if have_signal_info and any(k in sig or k in data for k in ("contact_id", "reported_position")):
+            if have_signal_info and any(k in sig or k in data for k in
+                                        ("contact_id", "reported_position", "link_instance")):
                 # Never compose a contact identity from separate observations.
                 return None
             have_signal_info = True
@@ -177,10 +203,18 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
             data["crc_repaired"] = sig.get("crc_repaired")
             # Strictly the JSON boolean, so a malformed value never promotes.
             data["alert"] = sig.get("alert") is True
+            if "link_instance" in sig:
+                instance = sig["link_instance"]
+                if (not _valid_link(sig) or "contact_id" in sig
+                        or sig.get("has_mavlink", False) is not False
+                        or not isinstance(instance, str)
+                        or not re.fullmatch(r"[A-Z0-9]{1,16}", instance)):
+                    return None
+                data["link_instance"] = instance
             if "reported_position" in sig:
                 # Never combine two position authorities or an opaque contact
                 # with a link address. Legacy observations take the usual path.
-                if ("contact_id" in sig or not data["alert"] or
+                if ("contact_id" in sig or not data["alert"] or not sig.get("signal_type") or
                         data["has_mavlink"] is not False or sig.get("crc_repaired", False) is not False):
                     return None
                 data["reported_position"] = sig["reported_position"]
@@ -206,6 +240,16 @@ def _parse_fpv_alert(message: Any) -> Optional[Dict[str, Any]]:
             data["snr_db"] = sig.get("snr_db")
             data["noise_floor_db"] = sig.get("noise_floor_db")
 
+    if "link_instance" in data:
+        # The sensor supplies the complete callsign. It never selects the track key.
+        label = data.get("alert_id")
+        if (basic_ids != 1 or not isinstance(label, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", label)):
+            return None
+        # A label in the old address format must still agree with the address.
+        if label.startswith(("FPV-LINK-", "MLRS-LINK-", "ELRS-LINK-")) and label != _link_key(data):
+            return None
+
     if not data.get("center_hz") and data.get("frequency_hz"):
         data["center_hz"] = data.get("frequency_hz")
 
@@ -221,6 +265,20 @@ def _is_elrs_link(alert: Dict[str, Any]) -> bool:
     return alert.get("signal_type") == "lora_css" and alert.get("source") == "elrs_confirm"
 
 
+def _link_label(alert: Dict[str, Any]) -> str:
+    address = f"{int(alert['link_id']):04X}"
+    instance = alert.get("link_instance")
+    return f"{address}-{instance}" if instance else address
+
+
+def _link_key(alert: Dict[str, Any]) -> str:
+    if (alert.get("signal_type") or "fpv") == "fpv":
+        family = "FPV"
+    else:
+        family = "ELRS" if _is_elrs_link(alert) else "MLRS"
+    return f"{family}-LINK-{_link_label(alert)}"
+
+
 def _rf_drone_id(alert: Dict[str, Any]) -> Optional[str]:
     """Stable drone-dict key for an RF-intercepted link, or None.
 
@@ -233,11 +291,7 @@ def _rf_drone_id(alert: Dict[str, Any]) -> Optional[str]:
     link_id = alert.get("link_id")
     if link_id is not None:
         try:
-            if (alert.get("signal_type") or "") == "fpv":
-                return f"drone-FPV-LINK-{int(link_id):04X}"
-            if _is_elrs_link(alert):
-                return f"drone-ELRS-LINK-{int(link_id):04X}"
-            return f"drone-MLRS-LINK-{int(link_id):04X}"
+            return "drone-" + _link_key(alert)
         except (TypeError, ValueError):
             return None
     return None
@@ -251,21 +305,11 @@ def _reported_drone(alert, now, seen_by):
     """
     from core.drone import Drone
 
-    source = alert.get("source")
-    if (not isinstance(source, str) or source not in _ACCEPTED_SIGNAL_SOURCES
-            or not source.endswith("_confirm")):
+    if not _valid_link(alert):
         return None
-    link = alert.get("link_id")
-    if type(link) is not int or not 0 <= link <= 65535 or alert.get("net_id") is not None:
-        return None
-    # The source, advertised identity and existing routing must all agree.
-    family = source[:-len("_confirm")]
-    name = f"{family.upper()}-LINK-{link:04X}"
+    # Keep the old address check for producers without an instance.
     drone_id = _rf_drone_id(alert)
-    if alert.get("alert_id") != name or drone_id != "drone-" + name:
-        return None
-    if _compute_signal_uid(alert) not in (f"{family}-link-{link:04X}",
-                                         f"{alert['signal_type']}-link-{link:04X}"):
+    if not alert.get("link_instance") and alert.get("alert_id") != _link_key(alert):
         return None
 
     fix = alert["reported_position"]
@@ -295,6 +339,8 @@ def _reported_drone(alert, now, seen_by):
         freq=freq / 1e6, observed_at=stamp / 1000.0, seen_by=seen_by,
     )
     drone.rf_link = True
+    if alert.get("link_instance"):
+        drone.callsign = alert["alert_id"]
     return drone
 
 
@@ -339,15 +385,8 @@ def _signal_callsign(alert: Dict[str, Any], signal_type: Optional[str]) -> str:
 def _compute_signal_uid(alert: Dict[str, Any]) -> str:
     """Pick the stable CoT/MQTT UID for a parsed Signal Info alert.
 
-    SiK is FHSS — using the hopping frequency would generate a new ATAK
-    marker per hop. Net ID is the radio's logical address, so one UID per
-    Net ID keeps the marker stable while still separating distinct SiK
-    drones. FPV has no Net ID; the channel frequency IS the identifier.
-
-    mLRS hops too, across a 25-channel set derived from its FrameSyncWord,
-    so it needs the same treatment: the sync word is the logical address
-    and the frequency is not. Without this a single mLRS link would spawn
-    a fresh marker on every hop.
+    Use the same instance for every update, including frequency changes.
+    Only fall back to frequency when the sensor supplies no address.
     """
     signal_type = alert.get("signal_type") or "fpv"
     if alert.get("contact_id"):
@@ -360,10 +399,10 @@ def _compute_signal_uid(alert: Dict[str, Any]) -> str:
     if link_id is not None:
         try:
             if signal_type == "fpv":
-                return f"fpv-link-{int(link_id):04X}"
+                return f"fpv-link-{_link_label(alert)}"
             if _is_elrs_link(alert):
-                return f"elrs-link-{int(link_id):04X}"
-            return f"lora_css-link-{int(link_id):04X}"
+                return f"elrs-link-{_link_label(alert)}"
+            return f"lora_css-link-{_link_label(alert)}"
         except (TypeError, ValueError):
             pass
 
@@ -579,6 +618,8 @@ def start_signal_worker(
                         "seen_by": seen_by,
                     }
 
+                    if "link_instance" in alert:
+                        signal["link_instance"] = alert["link_instance"]
                     if "contact_id" in alert:
                         signal["contact_id"] = alert["contact_id"]
 

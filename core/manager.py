@@ -235,6 +235,7 @@ class DroneManager:
                     return False
             self.update_or_add_drone(drone.id, drone)
             if previous is not None:
+                previous.callsign = drone.callsign
                 previous.direction = drone.direction
                 previous.seen_by = drone.seen_by
             return True

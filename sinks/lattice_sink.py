@@ -428,7 +428,9 @@ class LatticeSink:
         id_type = str(g("id_type", "Unknown")) or "Unknown"
         caa = str(g("caa", "") or "").strip()
         description = str(g("description", "") or "").strip()
-        if description and caa:
+        if g("callsign"):
+            alias = g("callsign")
+        elif description and caa:
             alias = f"{entity_id} - {description} [{id_type}: {caa}]"
         elif description:
             alias = f"{entity_id} - {description}"

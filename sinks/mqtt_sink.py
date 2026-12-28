@@ -666,6 +666,8 @@ class MqttSink:
             "seen_by": sig.get("seen_by"),
             "observed_at": sig.get("observed_at", None),
         }
+        if sig.get("link_instance"):
+            state["link_instance"] = sig["link_instance"]
         if sig.get("contact_id"):
             state["contact_id"] = sig["contact_id"]
         return state
@@ -821,6 +823,8 @@ class MqttSink:
             "freq_mhz": freq_mhz,
             "transport": g("transport", ""),
         }
+        if g("callsign"):
+            state["callsign"] = g("callsign")
         return state
 
     # ─────────────────────────── Home Assistant discovery ─────────────────────────

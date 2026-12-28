@@ -91,6 +91,7 @@ class Drone:
         seen_by: Optional[str] = None,
     ):
         self.id = id
+        self.callsign: Optional[str] = None
         self.id_type = id_type
         self.ua_type = ua_type
         self.ua_type_name = ua_type_name
@@ -309,6 +310,7 @@ class Drone:
         """Return a JSON-safe representation for API export."""
         return {
             "id": self.id,
+            **({"callsign": self.callsign} if self.callsign else {}),
             "id_type": self.id_type,
             "ua_type": self.ua_type,
             "ua_type_name": self.ua_type_name,
