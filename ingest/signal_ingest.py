@@ -321,7 +321,9 @@ def _reported_drone(alert, now, seen_by):
     lat, lon = fix.get("latitude"), fix.get("longitude")
     alt, speed, course = fix.get("altitude_m"), fix.get("speed_mps"), fix.get("course_deg")
     freq, rssi = alert.get("center_hz"), alert.get("rssi")
-    values = (lat, lon, alt, speed, course, freq) + (() if rssi is None else (rssi,))
+    # A missing or null altitude means unknown, never zero.
+    values = ((lat, lon, speed, course, freq) + (() if alt is None else (alt,))
+              + (() if rssi is None else (rssi,)))
     try:
         if not all(type(v) in (int, float) and math.isfinite(v) for v in values):
             return None
@@ -541,8 +543,9 @@ def start_signal_worker(
                         seen_by = seen_by_provider() if callable(seen_by_provider) else None
                         drone = _reported_drone(alert, now, seen_by)
                         if drone is None:
-                            continue
-                        if drone_manager is not None and not drone_manager.update_if_newer(drone):
+                            # Drop the position but keep the link marker.
+                            reported = False
+                        elif drone_manager is not None and not drone_manager.update_if_newer(drone):
                             continue
                     last = last_sent.get(uid, 0.0)
                     if now - last < min_send_interval:

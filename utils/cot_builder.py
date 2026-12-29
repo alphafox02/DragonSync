@@ -27,6 +27,15 @@ import datetime
 import time
 
 
+def _hae(alt) -> str:
+    # CoT's value for an unknown height.
+    return "9999999.0" if alt is None else str(alt)
+
+
+def _alt_text(alt) -> str:
+    return "unknown" if alt is None else f"{alt} m"
+
+
 def utc_now_iso() -> str:
     """Get current UTC time in ISO 8601 format."""
     return datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S.%fZ')
@@ -144,7 +153,7 @@ def build_drone_cot(drone, stale_offset: float) -> bytes:
         'point',
         lat=str(drone.lat),
         lon=str(drone.lon),
-        hae=str(drone.alt),
+        hae=_hae(drone.alt),
         ce=str(round(_drone_ce(drone, position_age), 1)),
         le='999999'
     )
@@ -177,7 +186,7 @@ def build_drone_cot(drone, stale_offset: float) -> bytes:
         f"({getattr(drone, 'ua_type', 0)}); "
         f"Operator ID: {operator_display}; "
         f"Speed: {drone.speed} m/s; Vert Speed: {drone.vspeed} m/s; "
-        f"Altitude: {drone.alt} m; AGL: {drone.height} m; "
+        f"Altitude: {_alt_text(drone.alt)}; AGL: {drone.height} m; "
         f"Course: {drone.direction}°; "
         f"Index: {getattr(drone, 'index', 0)}; Runtime: {getattr(drone, 'runtime', 0)}s"
     )
@@ -284,7 +293,7 @@ def build_pilot_cot(drone, stale_offset: float) -> bytes:
         'point',
         lat=str(drone.pilot_lat),
         lon=str(drone.pilot_lon),
-        hae=str(drone.alt),
+        hae=_hae(drone.alt),
         ce='35.0',
         le='999999'
     )
@@ -354,7 +363,7 @@ def build_home_cot(drone, stale_offset: float) -> bytes:
         'point',
         lat=str(drone.home_lat),
         lon=str(drone.home_lon),
-        hae=str(drone.alt),
+        hae=_hae(drone.alt),
         ce='35.0',
         le='999999'
     )

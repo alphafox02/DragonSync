@@ -782,7 +782,7 @@ class MqttSink:
             "longitude": _f(g("lon", 0.0)),
             "gps_accuracy": _f(horiz_acc),  # HA compatibility
 
-            "alt": _f(g("alt", 0.0)),
+            "alt": _f_or_none(g("alt")),
             "height": _f(g("height", 0.0)),
             "pressure_altitude": _f_or_none(g("pressure_altitude", None)),
             "speed": _f(g("speed", 0.0)),

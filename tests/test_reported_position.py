@@ -46,7 +46,7 @@ def test_no_conflicting_positions():
     dict(observed_at_ms=4999), dict(observed_at_ms=10001), dict(observed_at_ms=True),
     dict(altitude_m=float("nan")), dict(speed_mps=-1), dict(course_deg=360),
     dict(latitude=float("inf")), dict(speed_mps=10**500),
-    dict(observed_at_ms=None), dict(altitude_m=None),
+    dict(observed_at_ms=None), dict(altitude_m="83"), dict(altitude_m=True),
 ])
 def test_invalid_report(changes):
     alert = ingest._parse_fpv_alert(message(position(10000, **changes)))
@@ -104,13 +104,52 @@ def test_position_and_receiver_stay_separate(interval):
     assert d.observed_at == (stamp+1000)/1000 and d.rf_link
     assert d.id in dm.unverified_drones and not dm.verified_drones
     assert all((r["sensor_lat"], r["sensor_lon"]) == (1.5, 2.5) for r in records)
-    assert len(records) == (5 if interval == 0 else 2)
+    # The rejected position still counts as a link observation.
+    assert len(records) == (6 if interval == 0 else 2)
     cot = ET.fromstring(d.to_cot_xml(60))
     assert "PositionAge:" in cot.findtext("detail/remarks")
     assert "RSSI: N/A" in cot.findtext("detail/remarks")
     assert float(cot.find("detail/track").get("course")) == 23.45
     assert float(cot.find("point").get("lat")) == 3.2
     assert "MAVLink" not in d.description
+
+
+@pytest.mark.parametrize("missing", [dict(altitude_m=None), "drop"])
+def test_unknown_altitude(missing):
+    from sinks.mqtt_sink import MqttSink
+
+    fix = position(10000)
+    if missing == "drop":
+        del fix["altitude_m"]
+    else:
+        fix.update(missing)
+    drone = ingest._reported_drone(ingest._parse_fpv_alert(message(fix)), 10, None)
+    assert drone.alt is None and drone.to_dict()["alt"] is None
+    cot = ET.fromstring(drone.to_cot_xml(60))
+    assert cot.find("point").get("hae") == "9999999.0"
+    assert "Altitude: unknown;" in cot.findtext("detail/remarks")
+    assert MqttSink.__new__(MqttSink)._drone_to_state(drone)["alt"] is None
+
+
+def test_rejected_position_keeps_the_marker():
+    records, sent = [], Queue()
+    with zmq.Context() as ctx, ctx.socket(zmq.XPUB) as pub:
+        pub.setsockopt(zmq.LINGER, 0)
+        port = pub.bind_to_random_port("tcp://127.0.0.1")
+        thread, stop = ingest.start_signal_worker(
+            zmq_host="127.0.0.1", zmq_port=port, min_send_interval=0,
+            signal_manager=SimpleNamespace(add_signal=records.append),
+            cot_messenger=SimpleNamespace(send_cot=sent.put), drone_manager=DroneManager(),
+        )
+        try:
+            assert pub.poll(3000) and pub.recv() == b"\x01"
+            pub.send_json(message(position(int(time.time() * 1000), speed_mps=-1)))
+            marker = ET.fromstring(sent.get(timeout=3))
+        finally:
+            stop.set()
+            thread.join(timeout=3)
+    assert marker.get("uid") == "lora_css-link-1234"
+    assert (records[0]["sensor_lat"], records[0]["sensor_lon"]) == (1.5, 2.5)
 
 
 def link_message(number, instance=None, fix=None, callsign=None):
