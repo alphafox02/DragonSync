@@ -66,6 +66,7 @@ Published to **`wardragon/drones`** (aggregate, one message per drone update) an
 | `mac` | string | yes (may be empty) | Transmitter MAC. Empty for OcuSync (RF-only) |
 | `caa_id` | string | yes (may be empty) | Civil Aviation Authority registration ID (CAA Assigned RID) |
 | `track_type` | string | yes | Always `"drone"` |
+| `callsign` | string | no | Display name the sensor gave an RF link. Display only; key on `id` |
 | **Position** ||||
 | `lat` | float | yes | Latitude (degrees). `0.0` when no fix. On an alert this is near the kit (5-15 m away), not the drone's position |
 | `lon` | float | yes | Longitude (degrees) |
@@ -239,47 +240,27 @@ is reserved for a link that has produced a position:
 | mLRS | `MLRS-LINK-1A2B` | `drone-MLRS-LINK-1A2B` |
 | FPV | the sensor's ID, e.g. `fpv-alert-5945.200MHz`; `FPV-5945MHz` when it sends none | none — analog FPV has no RF identity |
 
-DragonSig publishes these names in `Basic ID`, so DragonSync reuses
-that string rather than rebuilding it and the two cannot drift apart.
-
 Links of different protocols can share a `signal_type` and a link number.
 Each protocol still gets its own `uid`, throttle and track, so two such
 links never merge into one contact.
 
-When the sensor can distinguish two contacts using the same link number,
-it can supply a stable `link_instance` (1–16 uppercase letters or digits).
-Include the full callsign in `Basic ID.id` on every message with an instance.
-Use 1–64 ASCII letters, digits, underscores or hyphens, starting with a
-letter or digit. Existing address labels must still match the link and instance.
-For example, a sensor can call two contacts `Scout-7` and `Scout-8` and
-assign instances `A` and `B`. The instance separates their signal UIDs
-and drone IDs. The callsign is for display and never routes an update.
-For a fix, repeat the identity, include `reported_position` and leave
-the legacy MAVLink position flag false. The drone's optional `callsign`
-is also available in MQTT, the API, CoT and the Lattice alias.
-A missing instance keeps the original unsuffixed identity. DragonSync
-passes through the optional `chip_family` field. Neither chip family
-nor frequency determines which contact to refresh.
+Two contacts can also share a link number. When the sensor can tell them
+apart, each gets its own `uid`, drone `id` and `callsign`, and the signal
+carries a `link_instance` value. When there is no instance, the identity
+is the unsuffixed form above. Key on `uid` or drone `id`; `callsign` is for
+display only.
 
 Pinned by `tests/test_signal_ingest_callsign.py` and `tests/test_reported_position.py`.
 
-### Optional producer contact
+### Contact ID
 
-An RF-only producer can supply an opaque `contact_id` in its single
-`Signal Info` block. For example, a sensor might send
-`{"source":"example_candidate","alert":true,"signal_type":"example","contact_id":"001A","center_hz":123000000}`.
-Use Basic ID for the operator-facing callsign. If absent, the contact ID
-is the callsign. The signal UID is `signal-contact-example-001A`,
-independent of frequency. Distinct IDs have separate throttles. The ID
-is case-sensitive; leading zeros matter. It is not a device serial.
-
-An explicit boolean `alert: true`, nonempty non-ignored source, and
-`signal_type` (ASCII letter followed by up to 31 ASCII letters, digits or
-underscores) are required. The ID is 1-64 ASCII letters, digits,
-underscores or hyphens, starting with a letter or digit. Do not combine
-it with a Net ID, link ID or MAVLink fix. Invalid contact envelopes are
-discarded. Omit the key entirely for an unaddressed signal. The receiver
-still needs a location; an offset signal marker is not an aircraft position.
+Some signals carry a `contact_id`: the sensor's own ID for an RF contact.
+When present, `uid` stays the same when the frequency changes, and
+`callsign` falls back to the contact ID when the sensor gives no name. The
+ID is case-sensitive (leading zeros matter) and is not a device serial.
+These signals are only published while the kit has a GPS fix, and their
+`lat`/`lon` is still the offset marker near the kit, not an aircraft
+position. The field is left out when the sensor doesn't send one.
 
 ---
 
@@ -290,7 +271,8 @@ FPV / RF signal detections published to **`wardragon/signals`**. Source: `_signa
 | Field | Type | Notes |
 |-------|------|-------|
 | `uid` | string | Stable detection UID |
-| `contact_id` | string | Optional producer contact, also in the signals API and CoT remarks |
+| `contact_id` | string | Optional — see **Contact ID** above. Also in the signals API and CoT remarks |
+| `link_instance` | string | Optional — separates two contacts on the same link number |
 | `signal_type` | string | Kind of RF, e.g. `fpv`, `gfsk_fhss`, `lora_css`. Open set — see **Reading a signal** |
 | `source` | string \| null | How the detection was confirmed, e.g. `confirm`, `sik_reasm`, `mlrs_confirm`. Open set |
 | `callsign` | string \| null | Display name — see **Signal naming** above |
