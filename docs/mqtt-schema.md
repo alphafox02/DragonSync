@@ -204,6 +204,25 @@ Published to **`wardragon/drone/<id>/pilot_attrs`** and **`wardragon/drone/<id>/
 
 ---
 
+## Reading a signal
+
+Every RF-only detection uses the same fields, whatever technology produced it.
+A consumer doesn't need to know the technology to use them:
+
+| Field | Use it for |
+|-------|------------|
+| `uid` | The key. One contact keeps one `uid` for its lifetime, across frequency hops. Treat it as an opaque string: prefixes differ by technology and new ones will appear |
+| `callsign` | The name to show an operator |
+| `signal_type` | The kind of RF, e.g. `fpv`, `gfsk_fhss`, `lora_css`. It names the modulation, not the protocol, so different protocols can share one |
+| `source` | How the detection was confirmed. Useful as detail, not as a name or a key |
+| `lat` / `lon` | Where to draw it: a marker near the kit, not the transmitter's location |
+| `center_hz`, `rssi`, `snr_db` | What was heard and how strongly |
+
+New `signal_type` and `source` values are added as sensors gain technologies.
+Show a signal with an unfamiliar value rather than dropping it. When a link
+reports a real position, it is also published on the drone topic as a normal
+drone (see the table below), and that is the place to read its position.
+
 ## Signal naming
 
 A contact is named by its identifier, never by `source`. `source` says how a
@@ -218,17 +237,14 @@ is reserved for a link that has produced a position:
 |---------|----------------------|---------------------------|
 | FHSS link | `900FHSS-NETID-25` | `drone-900FHSS-NETID-25` |
 | mLRS | `MLRS-LINK-1A2B` | `drone-MLRS-LINK-1A2B` |
-| ELRS | `ELRS-LINK-1A2B` | `drone-ELRS-LINK-1A2B` |
 | FPV | the sensor's ID, e.g. `fpv-alert-5945.200MHz`; `FPV-5945MHz` when it sends none | none — analog FPV has no RF identity |
 
-DragonSig publishes the SiK, mLRS and ELRS forms in `Basic ID`, so DragonSync reuses
+DragonSig publishes these names in `Basic ID`, so DragonSync reuses
 that string rather than rebuilding it and the two cannot drift apart.
 
-Both mLRS and ELRS publish `lora_css`. The mLRS signal UID stays
-`lora_css-link-1A2B`; `elrs_confirm` now uses `elrs-link-1A2B` instead of
-sharing mLRS's UID, throttle and track. Consumers that filter by UID
-prefix must accept both. Let old shared markers expire; do not redirect
-them to ELRS, as they may represent an mLRS contact.
+Links of different protocols can share a `signal_type` and a link number.
+Each protocol still gets its own `uid`, throttle and track, so two such
+links never merge into one contact.
 
 When the sensor can distinguish two contacts using the same link number,
 it can supply a stable `link_instance` (1–16 uppercase letters or digits).
@@ -275,9 +291,9 @@ FPV / RF signal detections published to **`wardragon/signals`**. Source: `_signa
 |-------|------|-------|
 | `uid` | string | Stable detection UID |
 | `contact_id` | string | Optional producer contact, also in the signals API and CoT remarks |
-| `signal_type` | string | e.g. `fpv`, `analog-video`, `digital-fhss` |
-| `source` | string \| null | Source identifier (e.g. SDR name) |
-| `callsign` | string \| null | Display name — see **Signal naming** below |
+| `signal_type` | string | Kind of RF, e.g. `fpv`, `gfsk_fhss`, `lora_css`. Open set — see **Reading a signal** |
+| `source` | string \| null | How the detection was confirmed, e.g. `confirm`, `sik_reasm`, `mlrs_confirm`. Open set |
+| `callsign` | string \| null | Display name — see **Signal naming** above |
 | `description` | string \| null | Free-text description |
 | `center_hz` | float \| null | Centre frequency (Hz) |
 | `bandwidth_hz` | float \| null | Bandwidth (Hz) |
